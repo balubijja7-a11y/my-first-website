@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Video Library — Store videos in your browser</title>
+  <style>
+    :root{--bg:#0f1724;--card:#0b1220;--muted:#9aa4b2;--accent:#7c3aed}
+    html,body{height:100%;margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,Helvetica,Arial,sans-serif;background:linear-gradient(180deg,#071028 0%, #071423 100%);color:#e6eef8}
+    .wrap{max-width:980px;margin:32px auto;padding:20px}
+    header{display:flex;align-items:center;gap:16px}
+    h1{margin:0;font-size:20px}
+    p.lead{margin:4px 0 0;color:var(--muted);font-size:13px}
+    .card{background:linear-gradient(180deg,rgba(255,255,255,0.02),rgba(255,255,255,0.01));border-radius:12px;padding:16px;margin-top:20px;box-shadow:0 6px 18px rgba(2,6,23,0.6)}
+    .controls{display:flex;gap:12px;align-items:center}
+    input[type=file]{display:block}
+    button{background:var(--accent);border:none;padding:10px 12px;border-radius:10px;color:white;cursor:pointer}
+    .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;margin-top:12px}
+    .item{background:var(--card);padding:12px;border-radius:10px;display:flex;flex-direction:column;gap:8px}
+    .thumb{aspect-ratio:16/9;background:#061225;border-radius:8px;display:flex;align-items:center;justify-content:center;overflow:hidden}
+    video.small{width:100%;height:100%;object-fit:cover}
+    .meta{display:flex;justify-content:space-between;align-items:center;font-size:13px;color:var(--muted)}
+    .actions{display:flex;gap:6px}
+    .pill{background:rgba(255,255,255,0.03);padding:6px;border-radius:8px}
+    footer{margin-top:18px;color:var(--muted);font-size:13px}
+    .search{margin-left:auto}
+    input[type=text]{background:transparent;border:1px solid rgba(255,255,255,0.04);padding:8px;border-radius:8px;color:inherit}
+    .empty{padding:18px;color:var(--muted);text-align:center}
+    /* modal */
+    .modal{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:linear-gradient(180deg, rgba(1,2,6,0.6), rgba(1,2,6,0.8));z-index:90}
+    .modal.open{display:flex}
+    .player{width:min(1100px,95%);background:#041022;border-radius:12px;padding:12px}
+    .player video{width:100%;height:auto;border-radius:8px}
+    .row{display:flex;gap:8px;align-items:center}
+    .controls-bar{display:flex;gap:8px;align-items:center;margin-top:8px}
+    .small-btn{background:transparent;border:1px solid rgba(255,255,255,0.06);padding:8px;border-radius:8px;color:var(--muted);cursor:pointer}
+    .danger{background:#8b1a1a}
+    @media (max-width:600px){.grid{grid-template-columns:1fr}}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>Video Library</h1>
+        <p class="lead">Upload and store videos locally in your browser (IndexedDB). Works offline. Export or delete at any time.</p>
+      </div>
+      <div class="search">
+        <input id="search" type="text" placeholder="Search by name..." />
+      </div>
+    </header>
+
+    <div class="card">
+      <div class="controls">
+        <input id="file" type="file" accept="video/*" multiple />
+        <button id="importBtn">Import from file(s)</button>
+        <button id="exportAll">Export all (zip)</button>
+        <button id="clearAll" class="danger small-btn">Delete all</button>
+      </div>
+
+      <div id="list" class="grid" aria-live="polite"></div>
+      <div id="empty" class="empty">No videos yet — choose files to add.</div>
+      <footer>
+        <div>Notes: This stores videos locally in your browser using IndexedDB. Files remain on this device/browser only unless you export them. For server hosting, upload exported files to any web host or cloud storage.</div>
+      </footer>
+    </div>
+  </div>
+
+  <!-- Modal player -->
+  <div id="modal" class="modal" role="dialog" aria-hidden="true">
+    <div class="player">
+      <div class="row" style="justify-content:space-between">
+        <div id="modalTitle"></div>
+        <div><button id="closeModal" class="small-btn">Close</button></div>
+      </div>
+      <video id="player" controls></video>
+      <div class="controls-bar">
+        <button id="downloadBtn" class="small-btn">Download</button>
+        <button id="deleteBtn" class="small-btn danger">Delete</button>
+        <div id="metaInfo" style="margin-left:auto;color:var(--muted)"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // Simple IndexedDB wrapper for blobs
+    const DB_NAME = 'video-library-db';
+    const STORE = 'videos-v1';
+
+    function openDB(){
+      return new Promise((res,rej)=>{
+        const r = indexedDB.open(DB_NAME,1);
+        r.onupgradeneeded = ()=>{
+          const db = r.result;
+          if(!db.objectStoreNames.contains(STORE)){
+            db.createObjectStore(STORE,{keyPath:'id'});
+          }
+        }
+        r.onsuccess = ()=>res(r.result);
+        r.onerror = ()=>rej(r.error);
+      })
+    }
+
+    async function addVideo(meta, blob){
+      const db = await openDB();
+      return new Promise((res,rej)=>{
+        const tx = db.transaction(STORE,'readwrite');
+        const store = tx.objectStore(STORE);
+        const id = Date.now().toString()+Math.random().toString(36).slice(2,7);
+        const item = Object.assign({id,created:Date.now()},meta,{blob});
+        const req = store.add(item);
+        req.onsuccess = ()=>res(item);
+        req.onerror = ()=>rej(req.error);
+      })
+    }
+
+    async function getAll(){
+      const db = await openDB();
+      return new Promise((res,rej)=>{
+        const tx = db.transaction(STORE,'readonly');
+        const store = tx.objectStore(STORE);
+        const req = store.getAll();
+        req.onsuccess = ()=>res(req.result);
+        req.onerror = ()=>rej(req.error);
+      })
+    }
+
+    async function getById(id){
+      const db = await openDB();
+      return new Promise((res,rej)=>{
+        const tx = db.transaction(STORE,'readonly');
+        const store = tx.objectStore(STORE);
+        const req = store.get(id);
+        req.onsuccess = ()=>res(req.result);
+        req.onerror = ()=>rej(req.error);
+      })
+    }
+
+    async function deleteById(id){
+      const db = await openDB();
+      return new Promise((res,rej)=>{
+        const tx = db.transaction(STORE,'readwrite');
+        const store = tx.objectStore(STORE);
+        const req = store.delete(id);
+        req.onsuccess = ()=>res();
+        req.onerror = ()=>rej(req.error);
+      })
+    }
+
+    async function clearAll(){
+      const db = await openDB();
+      return new Promise((res,rej)=>{
+        const tx = db.transaction(STORE,'readwrite');
+        const store = tx.objectStore(STORE);
+        const req = store.clear();
+        req.onsuccess = ()=>res();
+        req.onerror = ()=>rej(req.error);
+      })
+    }
+
+    // UI
+    const fileInput = document.getElementById('file');
+    const importBtn = document.getElementById('importBtn');
+    const listEl = document.getElementById('list');
+    const emptyEl = document.getElementById('empty');
+    const modal = document.getElementById('modal');
+    const player = document.getElementById('player');
+    const modalTitle = document.getElementById('modalTitle');
+    const closeModal = document.getElementById('closeModal');
+    const downloadBtn = document.getElementById('downloadBtn');
+    const deleteBtn = document.getElementById('deleteBtn');
+    const exportAll = document.getElementById('exportAll');
+    const clearAllBtn = document.getElementById('clearAll');
+    const search = document.getElementById('search');
+
+    let currentId = null;
+
+    function fmtSize(bytes){
+      if(bytes<1024) return bytes+' B';
+      if(bytes<1024*1024) return (bytes/1024).toFixed(1)+' KB';
+      if(bytes<1024*1024*1024) return (bytes/1024/1024).toFixed(1)+' MB';
+      return (bytes/1024/1024/1024).toFixed(1)+' GB';
+    }
+
+    async function refreshList(){
+      const arr = await getAll();
+      const q = search.value.trim().toLowerCase();
+      const filtered = arr.filter(a=>a.name.toLowerCase().includes(q));
+      listEl.innerHTML='';
+      if(filtered.length===0){ emptyEl.style.display='block'; } else { emptyEl.style.display='none'; }
+      filtered.sort((a,b)=>b.created-a.created);
+      for(const item of filtered){
+        const url = URL.createObjectURL(item.blob);
+        const div = document.createElement('div'); div.className='item';
+        div.innerHTML = `
+          <div class="thumb"><video class="small" src="${url}" preload="metadata"></video></div>
+          <div>
+            <div class="meta"><div style="font-weight:600">${escapeHtml(item.name)}</div><div class="pill">${fmtSize(item.blob.size)}</div></div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px">
+              <div style="color:var(--muted);font-size:12px">${new Date(item.created).toLocaleString()}</div>
+              <div class="actions">
+                <button class="small-btn" data-id="${item.id}" data-action="play">Play</button>
+                <button class="small-btn" data-id="${item.id}" data-action="download">Download</button>
+                <button class="small-btn danger" data-id="${item.id}" data-action="delete">Delete</button>
+              </div>
+            </div>
+          </div>
+        `;
+        listEl.appendChild(div);
+      }
+    }
+
+    function escapeHtml(str){return str.replace(/[&<>\\"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"})[c])}
+
+    importBtn.addEventListener('click', ()=>fileInput.click());
+
+    fileInput.addEventListener('change', async (e)=>{
+      const files = Array.from(e.target.files || []);
+      if(files.length===0) return;
+      for(const f of files){
+        try{
+          await addVideo({name:f.name,type:f.type}, f);
+        }catch(err){console.error('save error',err)}
+      }
+      fileInput.value='';
+      await refreshList();
+    });
+
+    listEl.addEventListener('click', async (e)=>{
+      const btn = e.target.closest('button'); if(!btn) return;
+      const id = btn.dataset.id; const act = btn.dataset.action;
+      if(act==='play'){
+        const it = await getById(id);
+        if(!it) return alert('Video not found');
+        currentId = id;
+        player.src = URL.createObjectURL(it.blob);
+        modalTitle.textContent = it.name;
+        modal.classList.add('open'); modal.setAttribute('aria-hidden','false');
+      }else if(act==='download'){
+        const it = await getById(id);
+        const url = URL.createObjectURL(it.blob);
+        const a = document.createElement('a'); a.href=url; a.download = it.name; document.body.appendChild(a); a.click(); a.remove();
+      }else if(act==='delete'){
+        if(!confirm('Delete this video?')) return;
+        await deleteById(id);
+        await refreshList();
+      }
+    });
+
+    closeModal.addEventListener('click', ()=>{ modal.classList.remove('open'); player.pause(); player.src=''; modal.setAttribute('aria-hidden','true'); currentId=null; });
+
+    downloadBtn.addEventListener('click', async ()=>{
+      if(!currentId) return;
+      const it = await getById(currentId);
+      const a = document.createElement('a'); a.href = URL.createObjectURL(it.blob); a.download = it.name; document.body.appendChild(a); a.click(); a.remove();
+    });
+
+    deleteBtn.addEventListener('click', async ()=>{
+      if(!currentId) return;
+      if(!confirm('Delete this video?')) return;
+      await deleteById(currentId);
+      closeModal.click();
+      await refreshList();
+    });
+
+    exportAll.addEventListener('click', async ()=>{
+      // simple export: trigger downloads for each video sequentially
+      const all = await getAll();
+      if(all.length===0) return alert('No videos to export');
+      for(const it of all){
+        const a = document.createElement('a'); a.href = URL.createObjectURL(it.blob); a.download = it.name; document.body.appendChild(a); a.click(); a.remove();
+        await new Promise(r=>setTimeout(r,200));
+      }
+      alert('Export triggered: check your downloads.');
+    });
+
+    clearAllBtn.addEventListener('click', async ()=>{
+      if(!confirm('Delete ALL videos? This cannot be undone.')) return;
+      await clearAll();
+      await refreshList();
+    });
+
+    search.addEventListener('input', ()=>refreshList());
+
+    // initialize
+    (async ()=>{ try{ await refreshList(); }catch(e){console.error(e)} })();
+  </script>
+</body>
+</html>
